@@ -138,6 +138,22 @@ The transformers are stored within the `config` block of the Koha configuration 
 
 Saving the configuration checks it first. The YAML has to parse; every job needs a `name`, `parameters` with a `matchpoint`, `columns` and a `local`, `file_transport` or `sftp` block; every `output` has to be a column the patron import accepts; every `transformer` and `post_import_transformer` has to be defined in koha-conf.xml; a `file_transport` has to exist; static and mapped `categorycode` and `branchcode` values have to exist; and when `file.header` is set, the `input`, `mapping.source` and `skip_incoming` column names have to be in it. Unknown keys under `parameters` or in a column, a key repeated in the same block, a multi character `sep_char` and a few other mistakes are reported too. Each problem is listed with its line number and the configuration is not stored until they are fixed, or until "Save anyway" is ticked. Extra keys on a job are allowed because the transformers receive the whole job. The nightly run lists the same problems at the top of its output before importing.
 
+## Scheduling
+
+This plugin runs whenever Koha's `misc/cronjobs/plugins_nightly.pl` cron script fires
+for it. By default sites schedule that script once nightly, but nothing about it is
+actually limited to once a day - you can add several crontab lines to check a source
+more often, e.g. every 4 hours:
+
+```
+0 6,10,14,18 * * * plugins_nightly.pl -c -m name="Advanced Patrons Importer"
+```
+
+Running more often than the source file actually changes is safe and cheap: each job
+records a content hash of its last-imported file, and a run whose downloaded file is
+byte-for-byte identical to last time is skipped rather than re-imported. `run_on_dow`
+still applies on top of this for day-of-week gating.
+
 ## Raw config ( copy and paste as a starter template )
 ```yaml
 ---
