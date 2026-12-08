@@ -76,7 +76,7 @@ sub messages {
 }
 
 subtest 'validate_configuration() tests' => sub {
-    plan tests => 29;
+    plan tests => 31;
 
     $schema->storage->txn_begin;
 
@@ -292,8 +292,20 @@ YAML
     ( my $no_source = $good ) =~ s/  file_transport:\n.*?\n.*?\n//s;
     $result = $plugin->validate_configuration($no_source);
     is_deeply(
-        messages($result), { '/0' => 'Job has no file source, add a local, file_transport or sftp block' },
+        messages($result), { '/0' => 'Job has no file source, add a file_transport_id (or a legacy local, file_transport or sftp block)' },
         'A job needs a file source'
+    );
+
+    # A migrated job points at its transport with file_transport_id, filename and path
+    ( my $migrated = $good ) =~ s/  file_transport:\n    id: (\d+)\n    filename: students.csv\n/  file_transport_id: $1\n  filename: students.csv\n/;
+    $result = $plugin->validate_configuration($migrated);
+    is_deeply( $result->{errors}, [], 'A job with a file_transport_id needs no legacy block' ) or diag explain $result->{errors};
+
+    ( my $bad_id = $migrated ) =~ s/file_transport_id: \d+/file_transport_id: @{[ $transport->id + 1000 ]}/;
+    $result = $plugin->validate_configuration($bad_id);
+    is_deeply(
+        messages($result), { '/0/file_transport_id' => 'No file transport found with id ' . ( $transport->id + 1000 ) },
+        'A file_transport_id that does not exist is reported'
     );
 
     # A multi character separator is an error on its own, and the header is not checked with it

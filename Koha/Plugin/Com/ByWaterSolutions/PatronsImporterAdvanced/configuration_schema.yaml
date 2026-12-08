@@ -59,6 +59,8 @@ items:
           $ref: '#/definitions/text'
         filename:
           $ref: '#/definitions/text'
+    file_transport_id:
+      type: [integer, string]
     file_transport:
       type: object
       required: [filename]
