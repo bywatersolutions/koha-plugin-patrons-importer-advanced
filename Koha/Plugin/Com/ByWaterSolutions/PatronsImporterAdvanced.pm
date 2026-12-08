@@ -841,10 +841,20 @@ sub validate_configuration {
             }
         }
 
+        # An unknown type is already reported by the schema, nothing else can be checked for it
+        my $type = $job->{type} // 'record';
+        next unless !ref $type && ( $type eq 'record' || $type eq 'photo' );
+
         # file_transport_id is what the importer fetches from, the other blocks are legacy
-        # ones that are migrated to it on upgrade
-        push( @errors, { path => $p, message => "Job has no file source, add a file_transport_id (or a legacy local, file_transport or sftp block)" } )
-          unless $job->{file_transport_id} || grep { ref $job->{$_} eq 'HASH' } qw(local file_transport sftp);
+        # ones that are migrated to it on upgrade. Photo jobs are new, so they have no legacy form.
+        if ( $type eq 'photo' ) {
+            push( @errors, { path => $p, message => "Photo job has no file source, add a file_transport_id" } )
+              unless $job->{file_transport_id};
+        }
+        else {
+            push( @errors, { path => $p, message => "Job has no file source, add a file_transport_id (or a legacy local, file_transport or sftp block)" } )
+              unless $job->{file_transport_id} || grep { ref $job->{$_} eq 'HASH' } qw(local file_transport sftp);
+        }
 
         if ( defined $job->{file_transport_id} && !ref $job->{file_transport_id} && !Koha::File::Transports->find( $job->{file_transport_id} ) ) {
             push( @errors, { path => "$p/file_transport_id", message => "No file transport found with id $job->{file_transport_id}" } );
@@ -858,6 +868,39 @@ sub validate_configuration {
                     message => "run_on_dow must be weekday numbers separated by commas, Sunday is 0, for example 1,2,3,4,5",
                 }
             );
+        }
+
+        if ( $type eq 'photo' ) {
+            my $matchpoint = $job->{matchpoint};
+            if ( !defined $matchpoint || ref $matchpoint || !length $matchpoint ) {
+                push( @errors, { path => "$p/matchpoint", message => "Missing required key 'matchpoint'" } );
+            }
+            elsif ( $matchpoint ne 'cardnumber' && $matchpoint ne 'userid' ) {
+                my ($code) = $matchpoint =~ /^patron_attribute_(.+)$/;
+                my $attribute_type = $code ? Koha::Patron::Attribute::Types->find($code) : undef;
+                if ( !$code ) {
+                    push(
+                        @errors,
+                        { path => "$p/matchpoint", message => "matchpoint '$matchpoint' must be cardnumber, userid or patron_attribute_<code>" }
+                    );
+                }
+                elsif ( !$attribute_type || !$attribute_type->unique_id ) {
+                    push(
+                        @errors,
+                        {
+                            path    => "$p/matchpoint",
+                            message => "matchpoint '$matchpoint' needs the patron attribute type '$code' to exist and be a unique identifier",
+                        }
+                    );
+                }
+            }
+            next;
+        }
+
+        # Record jobs are checked in full below. The schema can't require these for them only.
+        foreach my $required (qw(parameters columns)) {
+            push( @errors, { path => "$p/$required", message => "Missing required key '$required'" } )
+              unless exists $job->{$required};
         }
 
         $check_transformer->( $job->{post_import_transformer}, "$p/post_import_transformer" )
@@ -916,6 +959,8 @@ sub validate_configuration {
 
         my $parameters = ref $job->{parameters} eq 'HASH' ? $job->{parameters} : {};
         my $matchpoint = $parameters->{matchpoint};
+        push( @errors, { path => "$p/parameters/matchpoint", message => "Missing required key 'matchpoint'" } )
+          if ref $job->{parameters} eq 'HASH' && !defined $matchpoint;
         if ( defined $matchpoint && !ref $matchpoint ) {
             my $known =
                  $matchpoint eq 'cardnumber'

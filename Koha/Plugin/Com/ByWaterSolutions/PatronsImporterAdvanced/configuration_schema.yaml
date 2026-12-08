@@ -11,10 +11,15 @@ definitions:
 type: array
 items:
   type: object
-  required: [name, parameters, columns]
+  # parameters and columns are only required of record jobs, validate_configuration checks that
+  required: [name]
   properties:
     name:
       $ref: '#/definitions/text'
+    type:
+      enum: [record, photo]
+    matchpoint:
+      type: string
     columns:
       type: array
       items:
@@ -93,7 +98,6 @@ items:
           $ref: '#/definitions/text'
     parameters:
       type: object
-      required: [matchpoint]
       additionalProperties: false
       properties:
         matchpoint:
