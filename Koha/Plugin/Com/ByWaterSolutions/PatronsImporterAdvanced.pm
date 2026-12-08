@@ -824,8 +824,14 @@ sub validate_configuration {
             }
         }
 
-        push( @errors, { path => $p, message => "Job has no file source, add a local, file_transport or sftp block" } )
-          unless grep { ref $job->{$_} eq 'HASH' } qw(local file_transport sftp);
+        # file_transport_id is what the importer fetches from, the other blocks are legacy
+        # ones that are migrated to it on upgrade
+        push( @errors, { path => $p, message => "Job has no file source, add a file_transport_id (or a legacy local, file_transport or sftp block)" } )
+          unless $job->{file_transport_id} || grep { ref $job->{$_} eq 'HASH' } qw(local file_transport sftp);
+
+        if ( defined $job->{file_transport_id} && !ref $job->{file_transport_id} && !Koha::File::Transports->find( $job->{file_transport_id} ) ) {
+            push( @errors, { path => "$p/file_transport_id", message => "No file transport found with id $job->{file_transport_id}" } );
+        }
 
         if ( defined $job->{run_on_dow} && $job->{run_on_dow} !~ /^\s*[0-6](\s*,\s*[0-6])*\s*$/ ) {
             push(
