@@ -27,7 +27,7 @@ BEGIN {
     unshift( @INC, '/kohadevbox/koha/t/lib/' );
 }
 
-use Test::More tests => 5;
+use Test::More tests => 6;
 use Test::NoWarnings;
 use Test::Exception;
 use Test::MockModule;
@@ -76,7 +76,7 @@ sub messages {
 }
 
 subtest 'validate_configuration() tests' => sub {
-    plan tests => 29;
+    plan tests => 31;
 
     $schema->storage->txn_begin;
 
@@ -292,8 +292,20 @@ YAML
     ( my $no_source = $good ) =~ s/  file_transport:\n.*?\n.*?\n//s;
     $result = $plugin->validate_configuration($no_source);
     is_deeply(
-        messages($result), { '/0' => 'Job has no file source, add a local, file_transport or sftp block' },
+        messages($result), { '/0' => 'Job has no file source, add a file_transport_id (or a legacy local, file_transport or sftp block)' },
         'A job needs a file source'
+    );
+
+    # A migrated job points at its transport with file_transport_id, filename and path
+    ( my $migrated = $good ) =~ s/  file_transport:\n    id: (\d+)\n    filename: students.csv\n/  file_transport_id: $1\n  filename: students.csv\n/;
+    $result = $plugin->validate_configuration($migrated);
+    is_deeply( $result->{errors}, [], 'A job with a file_transport_id needs no legacy block' ) or diag explain $result->{errors};
+
+    ( my $bad_id = $migrated ) =~ s/file_transport_id: \d+/file_transport_id: @{[ $transport->id + 1000 ]}/;
+    $result = $plugin->validate_configuration($bad_id);
+    is_deeply(
+        messages($result), { '/0/file_transport_id' => 'No file transport found with id ' . ( $transport->id + 1000 ) },
+        'A file_transport_id that does not exist is reported'
     );
 
     # A multi character separator is an error on its own, and the header is not checked with it
@@ -510,6 +522,85 @@ YAML
     ( $plugin, $output ) = $post->( configuration => $good );
     like( $output, qr/Location: .*plugins-home\.pl/, 'A valid configuration goes back to the plugins page' );
     is( $stored->($plugin), $good, 'The valid configuration was stored' );
+
+    $schema->storage->txn_rollback;
+};
+
+subtest 'validate_configuration() photo job tests' => sub {
+    plan tests => 7;
+
+    $schema->storage->txn_begin;
+
+    my $plugin_module = Test::MockModule->new('Koha::Plugin::Com::ByWaterSolutions::PatronsImporterAdvanced');
+    $plugin_module->mock( get_transformers => sub { return {} } );
+
+    my $plugin    = Koha::Plugin::Com::ByWaterSolutions::PatronsImporterAdvanced->new( { enable_plugins => 1 } );
+    my $transport = build_local_transport( 'Photo validator transport', tempdir( CLEANUP => 1 ) );
+    my $id        = $transport->id;
+    my $attribute = $builder->build_object( { class => 'Koha::Patron::Attribute::Types', value => { unique_id => 1 } } );
+    my $plain     = $builder->build_object( { class => 'Koha::Patron::Attribute::Types', value => { unique_id => 0 } } );
+
+    my $photo = <<"YAML";
+---
+- name: Photos
+  type: photo
+  file_transport_id: $id
+  path: /incoming/photos
+  matchpoint: cardnumber
+  run_on_dow: 1,2,3,4,5
+  parameters:
+    dry_run: 0
+YAML
+    my $result = $plugin->validate_configuration($photo);
+    is_deeply( $result->{errors}, [], 'A photo job needs no columns, parameters.matchpoint or csv settings' )
+      or diag explain $result->{errors};
+
+    ( my $by_attribute = $photo ) =~ s/matchpoint: cardnumber/matchpoint: patron_attribute_@{[ $attribute->code ]}/;
+    $result = $plugin->validate_configuration($by_attribute);
+    is_deeply( $result->{errors}, [], 'A unique patron attribute type is a valid photo matchpoint' ) or diag explain $result->{errors};
+
+    ( my $not_unique = $photo ) =~ s/matchpoint: cardnumber/matchpoint: patron_attribute_@{[ $plain->code ]}/;
+    ( my $unknown    = $photo ) =~ s/matchpoint: cardnumber/matchpoint: borrowernumber/;
+    ( my $missing    = $photo ) =~ s/  matchpoint: cardnumber\n//;
+    is_deeply(
+        [ map { messages( $plugin->validate_configuration($_) ) } $not_unique, $unknown, $missing ],
+        [
+            { '/0/matchpoint' => "matchpoint 'patron_attribute_@{[ $plain->code ]}' needs the patron attribute type '@{[ $plain->code ]}' to exist and be a unique identifier" },
+            { '/0/matchpoint' => "matchpoint 'borrowernumber' must be cardnumber, userid or patron_attribute_<code>" },
+            { '/0/matchpoint' => "Missing required key 'matchpoint'" },
+        ],
+        'Bad photo matchpoints are reported'
+    );
+
+    ( my $no_source = $photo ) =~ s/  file_transport_id: \d+\n//;
+    is_deeply(
+        messages( $plugin->validate_configuration($no_source) ), { '/0' => 'Photo job has no file source, add a file_transport_id' },
+        'A photo job needs a file_transport_id'
+    );
+
+    ( my $unknown_type = $photo ) =~ s/type: photo/type: video/;
+    is_deeply(
+        messages( $plugin->validate_configuration($unknown_type) ), { '/0/type' => 'Must be one of record, photo' },
+        'An unknown job type is reported once and nothing else is checked'
+    );
+
+    my $record = <<"YAML";
+---
+- name: Records
+  file_transport_id: $id
+  filename: patrons.csv
+YAML
+    is_deeply(
+        messages( $plugin->validate_configuration($record) ),
+        { '/0/parameters' => "Missing required key 'parameters'", '/0/columns' => "Missing required key 'columns'" },
+        'A record job still needs parameters and columns'
+    );
+
+    ( my $explicit = $record ) =~ s/  file_transport_id/  type: record\n  file_transport_id/;
+    is_deeply(
+        [ sort keys %{ messages( $plugin->validate_configuration($explicit) ) } ], [ '/0/columns', '/0/parameters' ],
+        'type: record is checked like a job with no type'
+    );
 
     $schema->storage->txn_rollback;
 };
